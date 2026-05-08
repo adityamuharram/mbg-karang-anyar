@@ -1,0 +1,130 @@
+# Panduan Deploy - Monitoring Bahan Baku SPPG Karang Anyar
+# VPS: Ubuntu 22.04 / Debian 11
+
+# ════════════════════════════════════════════════
+# LANGKAH 1 — Upload file ke VPS
+# ════════════════════════════════════════════════
+# Di komputer lokal, upload folder mbg-app ke VPS:
+# scp -r mbg-app/ user@IP-VPS:/home/user/
+
+# Atau gunakan FileZilla / WinSCP untuk upload via GUI
+
+
+# ════════════════════════════════════════════════
+# LANGKAH 2 — Install dependensi di VPS
+# ════════════════════════════════════════════════
+sudo apt update && sudo apt upgrade -y
+sudo apt install python3 python3-pip python3-venv nginx -y
+
+# Masuk ke folder app
+cd /home/user/mbg-app
+
+# Buat virtual environment
+python3 -m venv venv
+source venv/bin/activate
+
+# Install library Python
+pip install -r requirements.txt
+
+
+# ════════════════════════════════════════════════
+# LANGKAH 3 — Test jalankan dulu
+# ════════════════════════════════════════════════
+python app.py
+# Buka browser: http://IP-VPS:5000
+# Jika muncul dashboard, lanjut ke langkah 4
+# Tekan Ctrl+C untuk stop
+
+
+# ════════════════════════════════════════════════
+# LANGKAH 4 — Setup Gunicorn (agar bisa jalan terus)
+# ════════════════════════════════════════════════
+# Buat systemd service
+sudo nano /etc/systemd/system/mbg.service
+
+# === ISI FILE mbg.service ===
+[Unit]
+Description=Monitoring Bahan Baku MBG - SPPG Karang Anyar
+After=network.target
+
+[Service]
+User=www-data
+WorkingDirectory=/home/user/mbg-app
+Environment="PATH=/home/user/mbg-app/venv/bin"
+ExecStart=/home/user/mbg-app/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:5000 app:app
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+# === AKHIR FILE ===
+
+# Aktifkan dan jalankan service
+sudo systemctl daemon-reload
+sudo systemctl enable mbg
+sudo systemctl start mbg
+
+# Cek status (harus "active (running)")
+sudo systemctl status mbg
+
+
+# ════════════════════════════════════════════════
+# LANGKAH 5 — Setup Nginx (reverse proxy)
+# ════════════════════════════════════════════════
+sudo nano /etc/nginx/sites-available/mbg
+
+# === ISI FILE nginx mbg ===
+server {
+    listen 80;
+    server_name IP-VPS-KAMU;  # Ganti dengan IP atau domain kamu
+
+    location / {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # Untuk file besar (upload Excel)
+    client_max_body_size 10M;
+}
+# === AKHIR FILE ===
+
+# Aktifkan site
+sudo ln -s /etc/nginx/sites-available/mbg /etc/nginx/sites-enabled/
+sudo nginx -t
+sudo systemctl restart nginx
+
+# Buka firewall port 80
+sudo ufw allow 80
+sudo ufw allow 22
+
+
+# ════════════════════════════════════════════════
+# LANGKAH 6 — (Opsional) Pakai Domain + HTTPS
+# ════════════════════════════════════════════════
+# Arahkan domain ke IP VPS di DNS provider dulu
+# Lalu install SSL gratis dengan Certbot:
+sudo apt install certbot python3-certbot-nginx -y
+sudo certbot --nginx -d domain-kamu.com
+
+# Certbot otomatis update config Nginx dengan HTTPS
+
+
+# ════════════════════════════════════════════════
+# PERINTAH BERGUNA
+# ════════════════════════════════════════════════
+
+# Restart app setelah update file:
+sudo systemctl restart mbg
+
+# Lihat log error:
+sudo journalctl -u mbg -f
+
+# Backup database:
+cp /home/user/mbg-app/database.db /home/user/backup_$(date +%Y%m%d).db
+
+# Update app (setelah upload file baru):
+cd /home/user/mbg-app
+source venv/bin/activate
+pip install -r requirements.txt
+sudo systemctl restart mbg
